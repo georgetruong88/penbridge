@@ -37,8 +37,16 @@ static class Shared
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Length >= 2 && args[0] == "--export-icon")
+        {
+            int sz = args.Length >= 3 ? int.Parse(args[2]) : 1024;
+            using var icon = AppIcon.Draw(sz);
+            icon.Save(args[1], ImageFormat.Png);
+            return;
+        }
+
         Native.SetProcessDPIAware();
         PenInjector.Init();
         Shared.ScreenW = Native.GetSystemMetrics(0);
@@ -306,9 +314,33 @@ sealed class MainForm : Form
 }
 
 // ---- shared icon artwork (window, tray, PWA) ---------------------------------
+// Primary: wwwroot/logo-1024.png (Bootstrap Icons "vector-pen" glyph, MIT,
+// composited on the brand gradient). Fallback: drawn at runtime.
 static class AppIcon
 {
+    static Bitmap? _master;
+    static bool _tried;
+
     public static Bitmap Draw(int size)
+    {
+        if (!_tried)
+        {
+            _tried = true;
+            var path = Path.Combine(AppContext.BaseDirectory, "wwwroot", "logo-1024.png");
+            try { if (File.Exists(path)) _master = new Bitmap(path); } catch { }
+        }
+        if (_master is not null)
+        {
+            var scaled = new Bitmap(size, size);
+            using var sg = Graphics.FromImage(scaled);
+            sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            sg.DrawImage(_master, 0, 0, size, size);
+            return scaled;
+        }
+        return DrawFallback(size);
+    }
+
+    static Bitmap DrawFallback(int size)
     {
         var bmp = new Bitmap(size, size);
         using var g = Graphics.FromImage(bmp);

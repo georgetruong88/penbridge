@@ -35,3 +35,9 @@ dotnet build -c Release
 
 The PWA in `wwwroot/` needs none of that: open `http://<pc>:8787` in Safari and
 Add to Home Screen.
+
+## Credits
+
+App icon glyph: [`vector-pen`](https://icons.getbootstrap.com/icons/vector-pen/)
+from Bootstrap Icons, © The Bootstrap Authors, [MIT license](https://github.com/twbs/icons/blob/main/LICENSE);
+composited on an original gradient (`icon.html` is the build source).
