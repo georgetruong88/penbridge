@@ -16,6 +16,7 @@ struct PenBridgeApp: App {
 struct ContentView: View {
     @AppStorage("host") private var host = "192.168.1.90:8787"
     @StateObject private var client = BridgeClient()
+    @State private var pin = ""
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -52,15 +53,29 @@ struct ContentView: View {
                 .textInputAutocapitalization(.never)
                 .frame(maxWidth: 360)
 
-            Button {
-                client.connect(host: host.replacingOccurrences(of: "http://", with: ""))
-            } label: {
-                Label(client.connecting ? "Connecting…" : "Connect",
-                      systemImage: "link")
+            if client.needsPin {
+                TextField("Pairing PIN (shown on the PC)", text: $pin)
+                    .textFieldStyle(.roundedBorder)
+                    .keyboardType(.numberPad)
                     .frame(maxWidth: 360)
+                Button {
+                    client.pair(pin: pin.trimmingCharacters(in: .whitespaces))
+                } label: {
+                    Label("Pair", systemImage: "lock.open").frame(maxWidth: 360)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pin.count < 6)
+            } else {
+                Button {
+                    client.connect(host: host.replacingOccurrences(of: "http://", with: ""))
+                } label: {
+                    Label(client.connecting ? "Connecting…" : "Connect",
+                          systemImage: "link")
+                        .frame(maxWidth: 360)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(client.connecting)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(client.connecting)
 
             if let err = client.lastError {
                 Text(err).font(.footnote).foregroundStyle(.red)

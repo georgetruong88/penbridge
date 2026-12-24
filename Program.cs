@@ -32,6 +32,28 @@ static class Shared
     public static long Quality = 55;        // JPEG quality, UI-adjustable 30..80
     public static string Url = "";
     public static int ScreenW, ScreenH;
+
+    // pairing
+    public static string Pin = "";
+    public static readonly HashSet<string> Tokens = new();
+    static readonly string TokenFile = Path.Combine(AppContext.BaseDirectory, "paired.json");
+
+    public static void LoadTokens()
+    {
+        Pin = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 999999).ToString();
+        try
+        {
+            if (File.Exists(TokenFile))
+                foreach (var t in System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(TokenFile)) ?? [])
+                    Tokens.Add(t);
+        }
+        catch { }
+    }
+
+    public static void SaveTokens()
+    {
+        try { File.WriteAllText(TokenFile, System.Text.Json.JsonSerializer.Serialize(Tokens.ToArray())); } catch { }
+    }
 }
 
 internal static class Program
@@ -52,6 +74,13 @@ internal static class Program
         Shared.ScreenW = Native.GetSystemMetrics(0);
         Shared.ScreenH = Native.GetSystemMetrics(1);
         Shared.Url = $"http://{LocalIp()}:8787";
+        Shared.LoadTokens();
+        // pick hardware encoder by GPU vendor; runtime falls back to libx264
+        var gpu = Native.GpuName().ToUpperInvariant();
+        H264Streamer.Encoder = gpu.Contains("NVIDIA") ? "h264_nvenc"
+                             : gpu.Contains("RADEON") || gpu.Contains("AMD") ? "h264_amf"
+                             : gpu.Contains("INTEL") ? "h264_qsv"
+                             : "libx264";
 
         var web = BuildWebApp();
         _ = web.RunAsync();
@@ -88,7 +117,50 @@ internal static class Program
         app.UseStaticFiles();
         app.UseWebSockets();
 
-        app.MapGet("/api/info", () => Results.Json(new { w = Shared.ScreenW, h = Shared.ScreenH }));
+        // pairing gate: streams and info need a paired token (loopback exempt)
+        app.Use(async (ctx, next) =>
+        {
+            var p = ctx.Request.Path.Value ?? "";
+            bool guarded = p.StartsWith("/ws/") || p == "/api/info";
+            if (guarded && !System.Net.IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress ?? System.Net.IPAddress.None))
+            {
+                var tok = ctx.Request.Query["t"].FirstOrDefault() ?? ctx.Request.Headers["X-PB-Token"].FirstOrDefault();
+                if (tok is null || !Shared.Tokens.Contains(tok)) { ctx.Response.StatusCode = 401; return; }
+            }
+            await next();
+        });
+
+        app.MapPost("/api/pair", async (HttpContext ctx) =>
+        {
+            var body = await System.Text.Json.JsonSerializer.DeserializeAsync<PairReq>(ctx.Request.Body);
+            if (body?.pin != Shared.Pin) return Results.StatusCode(403);
+            var token = Guid.NewGuid().ToString("N");
+            Shared.Tokens.Add(token);
+            Shared.SaveTokens();
+            return Results.Json(new { token });
+        });
+
+        app.MapGet("/api/info", () => Results.Json(new
+        { w = Shared.ScreenW, h = Shared.ScreenH, h264 = H264Streamer.Available }));
+
+        app.Map("/ws/h264", async ctx =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
+            using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+            var reader = H264Streamer.Subscribe(out var unsub);
+            try
+            {
+                await foreach (var (key, au) in reader.ReadAllAsync(ctx.RequestAborted))
+                {
+                    var msg = new byte[au.Length + 1];
+                    msg[0] = key ? (byte)1 : (byte)0;
+                    au.CopyTo(msg, 1);
+                    await ws.SendAsync(msg, WebSocketMessageType.Binary, true, ctx.RequestAborted);
+                }
+            }
+            catch (Exception) { }
+            finally { unsub(); }
+        });
 
         // PWA icons, drawn on demand (one design, any size)
         app.MapGet("/icon-{size:int}.png", (int size) =>
@@ -175,6 +247,7 @@ internal static class Program
 }
 
 record PenEvent(string phase, double x, double y, double p, int tx, int ty);
+record PairReq(string pin, string? name);
 
 // ---- the Windows GUI ---------------------------------------------------------
 sealed class MainForm : Form
@@ -191,7 +264,7 @@ sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "PenBridge";
+        Text = $"PenBridge — pairing PIN: {Shared.Pin}";
         ClientSize = new Size(400, 540);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
@@ -299,7 +372,7 @@ sealed class MainForm : Form
     void UpdateStatus()
     {
         bool on = Shared.VideoClients > 0;
-        _status.Text = on ? "●  iPad connected" : "○  waiting for iPad…";
+        _status.Text = on ? "●  iPad connected" : $"○  waiting for iPad…   (PIN {Shared.Pin})";
         _status.ForeColor = on ? Ok : Fg;
     }
 
@@ -483,6 +556,24 @@ static class Native
 
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool EnumDisplayDevices(string? device, uint devNum, ref DISPLAY_DEVICE dd, uint flags);
+    public static string GpuName()
+    {
+        var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
+        return EnumDisplayDevices(null, 0, ref dd, 0) ? dd.DeviceString : "";
+    }
 
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);

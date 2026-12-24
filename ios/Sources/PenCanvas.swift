@@ -12,6 +12,10 @@ struct CanvasScreen: UIViewRepresentable {
         client.onFrame = { [weak view] data in
             DispatchQueue.main.async { view?.show(frameData: data) }
         }
+        client.onH264 = { [weak view] au, key in
+            DispatchQueue.main.async { view?.renderer.feed(au, isKey: key) }
+        }
+        view.renderer.onError = { [weak client] in client?.disableH264() }
         return view
     }
 
@@ -20,6 +24,7 @@ struct CanvasScreen: UIViewRepresentable {
 
 final class PenView: UIView {
     weak var client: BridgeClient?
+    let renderer = H264Renderer()
 
     private let imageLayer = CALayer()
     private var latestFrame: Data?
@@ -31,6 +36,7 @@ final class PenView: UIView {
         isMultipleTouchEnabled = true
         imageLayer.contentsGravity = .resizeAspect
         layer.addSublayer(imageLayer)
+        layer.addSublayer(renderer.layer)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -39,6 +45,7 @@ final class PenView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
+        renderer.layer.frame = bounds
         CATransaction.commit()
     }
 

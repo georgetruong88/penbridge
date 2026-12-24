@@ -92,21 +92,67 @@ document.getElementById('fit').onclick = resize;
 function resize() {
   canvas.width = remoteW; canvas.height = remoteH;
 }
-fetch('/api/info').then(r => r.json()).then(i => { remoteW = i.w; remoteH = i.h; resize(); });
+
+// ---- pairing -----------------------------------------------------------------
+let token = localStorage.getItem('pbtoken') || '';
+const tok = () => token ? `?t=${token}` : '';
+let useH264 = false;
+
+async function boot() {
+  const r = await fetch('/api/info' + tok());
+  if (r.status === 401) {
+    const pin = prompt('Enter the pairing PIN shown in the PenBridge window on your PC:');
+    if (!pin) { status.textContent = 'not paired'; return; }
+    const pr = await fetch('/api/pair', { method: 'POST', body: JSON.stringify({ pin: pin.trim(), name: 'iPad PWA' }) });
+    if (!pr.ok) { status.textContent = 'wrong PIN'; setTimeout(boot, 500); return; }
+    token = (await pr.json()).token;
+    localStorage.setItem('pbtoken', token);
+    return boot();
+  }
+  const i = await r.json();
+  remoteW = i.w; remoteH = i.h; resize();
+  useH264 = !!i.h264 && 'VideoDecoder' in window;
+  connectVideo();
+  connectInput();
+}
 
 // ---- video in ----------------------------------------------------------------
+let decoder = null, ts = 0;
+
+function makeDecoder() {
+  const d = new VideoDecoder({
+    output: f => { ctx2d.drawImage(f, 0, 0, canvas.width, canvas.height); f.close(); },
+    error: () => { useH264 = false; try { wsVideo?.close(); } catch (_) {} },
+  });
+  d.configure({ codec: 'avc1.42E01F', optimizeForLatency: true }); // no description = Annex-B
+  return d;
+}
+
 function connectVideo() {
-  wsVideo = new WebSocket(`ws://${location.host}/ws/video`);
-  wsVideo.binaryType = 'blob';
-  wsVideo.onopen = () => { dot.classList.add('on'); status.textContent = 'connected'; };
-  wsVideo.onmessage = e => { latestFrame = e.data; lastFrameAt = Date.now(); };
+  const path = useH264 ? '/ws/h264' : '/ws/video';
+  wsVideo = new WebSocket(`ws://${location.host}${path}${tok()}`);
+  wsVideo.binaryType = useH264 ? 'arraybuffer' : 'blob';
+  let gotKey = false;
+  if (useH264) { try { decoder?.close(); } catch (_) {} decoder = makeDecoder(); }
+  wsVideo.onopen = () => { dot.classList.add('on'); status.textContent = useH264 ? 'connected (H.264)' : 'connected'; };
+  wsVideo.onmessage = e => {
+    lastFrameAt = Date.now();
+    if (!useH264) { latestFrame = e.data; return; }
+    const buf = new Uint8Array(e.data);
+    const key = buf[0] === 1;
+    if (!gotKey && !key) return;
+    gotKey = true;
+    try {
+      decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts += 33333, data: buf.subarray(1) }));
+    } catch (_) { useH264 = false; try { wsVideo.close(); } catch (__) {} }
+  };
   wsVideo.onclose = () => { dot.classList.remove('on'); status.textContent = 'reconnecting…';
                             setTimeout(connectVideo, 1500); };
 }
 
 // ---- pen out -------------------------------------------------------------------
 function connectInput() {
-  wsInput = new WebSocket(`ws://${location.host}/ws/input`);
+  wsInput = new WebSocket(`ws://${location.host}/ws/input${tok()}`);
   wsInput.onclose = () => setTimeout(connectInput, 1500);
 }
 function send(phase, e) {
@@ -133,8 +179,7 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerup',     e => { if (e.pointerType === 'pen') send('up', e); });
 canvas.addEventListener('pointercancel', e => { if (e.pointerType === 'pen') send('up', e); });
 
-connectVideo();
-connectInput();
+boot();
 window.addEventListener('resize', resize);
 </script>
 </body>
