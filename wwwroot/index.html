@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PenBridge">
+<meta name="theme-color" content="#0e1117">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<title>PenBridge</title>
+<style>
+  :root { --accent:#4f8cff; --bg:#0e1117; --panel:rgba(22,27,36,.92); }
+  * { margin:0; padding:0; touch-action:none; -webkit-user-select:none; user-select:none; }
+  html,body { width:100%; height:100%; background:var(--bg); overflow:hidden;
+              font-family:"Pretendard",-apple-system,system-ui,sans-serif; }
+  #screen { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+  #bar { position:fixed; top:env(safe-area-inset-top,8px); left:50%; transform:translateX(-50%);
+         display:flex; gap:10px; align-items:center; background:var(--panel);
+         border:1px solid #2a3240; border-radius:12px; padding:8px 14px; z-index:10;
+         backdrop-filter:blur(12px); transition:opacity .25s; }
+  #bar.hidden { opacity:0; pointer-events:none; }
+  #bar .dot { width:9px; height:9px; border-radius:50%; background:#e55; }
+  #bar .dot.on { background:#4cd964; }
+  #bar span { color:#cdd6e4; font-size:13px; }
+  #bar button { background:#1d2430; color:#cdd6e4; border:1px solid #2a3240;
+                border-radius:8px; padding:5px 10px; font-size:13px; }
+  #bar button:active { background:var(--accent); color:#fff; }
+  #pill { position:fixed; top:env(safe-area-inset-top,8px); right:10px; z-index:11;
+          width:34px; height:34px; border-radius:50%; background:var(--panel);
+          border:1px solid #2a3240; color:#cdd6e4; font-size:16px; line-height:32px;
+          text-align:center; }
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<div id="bar">
+  <div class="dot" id="dot"></div><span id="status">connecting…</span>
+  <button id="fit">fit</button>
+  <button id="full">fullscreen</button>
+</div>
+<div id="pill">☰</div>
+
+<script>
+const canvas = document.getElementById('screen');
+const ctx2d  = canvas.getContext('2d');
+const dot = document.getElementById('dot'), status = document.getElementById('status');
+const bar = document.getElementById('bar');
+let remoteW = 1920, remoteH = 1080;
+let wsVideo = null, wsInput = null;
+let latestFrame = null, decoding = false;
+
+// decode at display rate, always skipping to the newest frame
+async function drawLoop() {
+  if (latestFrame && !decoding) {
+    decoding = true;
+    const blob = latestFrame; latestFrame = null;
+    try {
+      const bmp = await createImageBitmap(blob);
+      ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close();
+    } catch (_) {}
+    decoding = false;
+  }
+  requestAnimationFrame(drawLoop);
+}
+requestAnimationFrame(drawLoop);
+
+document.getElementById('pill').onclick = () => bar.classList.toggle('hidden');
+document.getElementById('full').onclick = () => document.documentElement.requestFullscreen?.();
+document.getElementById('fit').onclick = resize;
+
+function resize() {
+  canvas.width = remoteW; canvas.height = remoteH;
+}
+fetch('/api/info').then(r => r.json()).then(i => { remoteW = i.w; remoteH = i.h; resize(); });
+
+// ---- video in ----------------------------------------------------------------
+function connectVideo() {
+  wsVideo = new WebSocket(`ws://${location.host}/ws/video`);
+  wsVideo.binaryType = 'blob';
+  wsVideo.onopen = () => { dot.classList.add('on'); status.textContent = 'connected'; };
+  wsVideo.onmessage = e => { latestFrame = e.data; };
+  wsVideo.onclose = () => { dot.classList.remove('on'); status.textContent = 'reconnecting…';
+                            setTimeout(connectVideo, 1500); };
+}
+
+// ---- pen out -------------------------------------------------------------------
+function connectInput() {
+  wsInput = new WebSocket(`ws://${location.host}/ws/input`);
+  wsInput.onclose = () => setTimeout(connectInput, 1500);
+}
+function send(phase, e) {
+  if (!wsInput || wsInput.readyState !== 1) return;
+  // map the displayed (letterboxed) canvas back to remote-screen 0..1 coords
+  const r = canvas.getBoundingClientRect();
+  const scale = Math.min(r.width / remoteW, r.height / remoteH);
+  const ox = (r.width - remoteW * scale) / 2, oy = (r.height - remoteH * scale) / 2;
+  const x = (e.clientX - r.left - ox) / (remoteW * scale);
+  const y = (e.clientY - r.top  - oy) / (remoteH * scale);
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  wsInput.send(JSON.stringify({ phase, x, y,
+    p: e.pressure ?? 0.5, tx: Math.round(e.tiltX ?? 0), ty: Math.round(e.tiltY ?? 0) }));
+}
+
+// Apple Pencil arrives as pointerType "pen" with real pressure/tilt in Safari.
+// Fingers are ignored for drawing (palm rejection); use them for the toolbar only.
+canvas.addEventListener('pointerdown', e => { if (e.pointerType === 'pen') { canvas.setPointerCapture(e.pointerId); send('down', e); } });
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'pen') return;
+  const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ce of events) send(e.buttons ? 'move' : 'hover', ce);
+});
+canvas.addEventListener('pointerup',     e => { if (e.pointerType === 'pen') send('up', e); });
+canvas.addEventListener('pointercancel', e => { if (e.pointerType === 'pen') send('up', e); });
+
+connectVideo();
+connectInput();
+window.addEventListener('resize', resize);
+</script>
+</body>
+</html>

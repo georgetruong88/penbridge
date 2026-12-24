@@ -1,0 +1,7 @@
+bin/
+obj/
+ios/build/
+ios/PenBridge.xcodeproj/
+ios/Payload/
+*.ipa
+*.user
