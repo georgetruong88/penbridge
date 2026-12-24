@@ -16,6 +16,7 @@ struct PenBridgeApp: App {
 struct ContentView: View {
     @AppStorage("host") private var host = "192.168.1.90:8787"
     @StateObject private var client = BridgeClient()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -28,6 +29,9 @@ struct ContentView: View {
             } else {
                 connectForm
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { client.reconnectIfStale() }
         }
     }
 

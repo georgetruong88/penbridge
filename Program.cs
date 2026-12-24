@@ -403,7 +403,15 @@ static class PenInjector
             _ => Native.POINTER_FLAG_UP,
         };
 
-        Native.InjectSyntheticPointerInput(_device, new[] { info }, 1);
+        // The synthetic device goes stale after session changes (lock screen,
+        // UAC secure desktop). Recreate it once on failure instead of failing
+        // silently forever.
+        if (!Native.InjectSyntheticPointerInput(_device, new[] { info }, 1))
+        {
+            Native.DestroySyntheticPointerDevice(_device);
+            _device = Native.CreateSyntheticPointerDevice(Native.PT_PEN, 1, Native.POINTER_FEEDBACK_NONE);
+            Native.InjectSyntheticPointerInput(_device, new[] { info }, 1);
+        }
     }
 }
 
@@ -469,6 +477,9 @@ static class Native
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool InjectSyntheticPointerInput(IntPtr device, POINTER_TYPE_INFO[] pointerInfo, uint count);
+
+    [DllImport("user32.dll")]
+    public static extern void DestroySyntheticPointerDevice(IntPtr device);
 
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();

@@ -49,7 +49,25 @@ const dot = document.getElementById('dot'), status = document.getElementById('st
 const bar = document.getElementById('bar');
 let remoteW = 1920, remoteH = 1080;
 let wsVideo = null, wsInput = null;
-let latestFrame = null, decoding = false;
+let latestFrame = null, decoding = false, lastFrameAt = 0;
+
+// zombie-socket watchdog: iPad sleep kills the connection without a close
+// event — TCP stays "established" but nothing flows. Force-close so the
+// reconnect handlers fire.
+setInterval(() => {
+  if (lastFrameAt && Date.now() - lastFrameAt > 4000) {
+    lastFrameAt = 0;
+    try { wsVideo?.close(); } catch (_) {}
+    try { wsInput?.close(); } catch (_) {}
+  }
+}, 2000);
+document.addEventListener('visibilitychange', () => {
+  // coming back from background: assume sockets are dead, reconnect fast
+  if (!document.hidden && lastFrameAt && Date.now() - lastFrameAt > 1500) {
+    try { wsVideo?.close(); } catch (_) {}
+    try { wsInput?.close(); } catch (_) {}
+  }
+});
 
 // decode at display rate, always skipping to the newest frame
 async function drawLoop() {
@@ -81,7 +99,7 @@ function connectVideo() {
   wsVideo = new WebSocket(`ws://${location.host}/ws/video`);
   wsVideo.binaryType = 'blob';
   wsVideo.onopen = () => { dot.classList.add('on'); status.textContent = 'connected'; };
-  wsVideo.onmessage = e => { latestFrame = e.data; };
+  wsVideo.onmessage = e => { latestFrame = e.data; lastFrameAt = Date.now(); };
   wsVideo.onclose = () => { dot.classList.remove('on'); status.textContent = 'reconnecting…';
                             setTimeout(connectVideo, 1500); };
 }
